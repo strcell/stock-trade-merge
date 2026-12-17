@@ -7,28 +7,28 @@ from tkinter import Tk, filedialog
 
 DATE_RE = re.compile(r"(20\d{6})")
 
-def detect_format(fpath):
+def detect_format(file_path):
     """在前20行里找到真实表头行，判断华泰(ht)/同花顺(ths)"""
-    for enc in ("GB18030", "GBK"):
-        for sep in ("\t", ","):
+    for encoding in ("GB18030", "GBK"):
+        for separator in ("\t", ","):
             try:
-                prev = pd.read_csv(fpath, sep=sep, encoding=enc, header=None,
+                prev = pd.read_csv(file_path, sep=separator, encoding=encoding, header=None,
                                    nrows=20, dtype=str)
-            except Exception:
+            except (UnicodeDecodeError, pd.errors.EmptyDataError, FileNotFoundError):
                 continue
             for i in range(len(prev)):
                 text = " ".join(str(x) for x in prev.iloc[i].tolist())
                 if "成交日期" in text or "成交编号" in text:
-                    return "ht", i, enc, sep
+                    return "ht", i, encoding, separator
                 if "成交时间" in text or "成交序号" in text:
-                    return "ths", i, enc, sep
+                    return "ths", i, encoding, separator
     return None, None, None, None
 
-def clean_columns(df):
+def clean_columns(data_frame):
     """去掉 pandas 自动生成的空列，列名去空格，绝不新增列"""
-    df.columns = [str(c).strip() for c in df.columns]
-    keep = [c for c in df.columns if c and not c.lower().startswith("unnamed")]
-    return df[keep]
+    data_frame.columns = [str(c).strip() for c in data_frame.columns]
+    keep = [c for c in data_frame.columns if c and not c.lower().startswith("unnamed")]
+    return data_frame[keep]
 
 root = Tk()
 root.withdraw()
@@ -40,7 +40,7 @@ if not folder_path:
 all_data = []
 kinds = set()
 file_dates = []
-base_cols = None          # 以第一张分表的列头作为唯一标准
+base_cols = None
 
 for fname in os.listdir(folder_path):
     if not fname.lower().endswith((".xls", ".xlsx")):
@@ -52,12 +52,15 @@ for fname in os.listdir(folder_path):
     if dlist:
         file_dates.extend(dlist)
 
-    kind, header_row, enc, sep = detect_format(fpath) if fname.lower().endswith(".xls") else (None, None, None, None)
+    kind, header_row, encoding, separator = None, None, None, None
+    if fname.lower().endswith(".xls"):
+        kind, header_row, encoding, separator = detect_format(fpath)
+
     if fname.lower().endswith(".xlsx"):
         df = pd.read_excel(fpath, header=0, dtype=str)
         kind = "ht" if any("成交日期" in c or "成交编号" in c for c in df.columns) else "ths"
     elif kind is not None:
-        df = pd.read_csv(fpath, sep=sep, header=header_row, encoding=enc, dtype=str)
+        df = pd.read_csv(fpath, sep=separator, header=header_row, encoding=encoding, dtype=str)
     else:
         print(f"  ⚠️ 无法识别格式，跳过：{fname}")
         continue
@@ -69,7 +72,7 @@ for fname in os.listdir(folder_path):
         print(f"  标准表头（来自第一张分表）：{base_cols}")
     elif list(df.columns) != base_cols:
         print(f"  ⚠️ 列头与标准不一致，按标准列对齐（不新增列）")
-        df = df.reindex(columns=base_cols)   # 多的丢掉，少的补空，绝不加列
+        df = df.reindex(columns=base_cols)
 
     all_data.append(df)
     kinds.add(kind)
@@ -84,28 +87,28 @@ if len(kinds) > 1:
 
 df_all = pd.concat(all_data, ignore_index=True)
 
-# 去重（不新增列）
+# 去重
 for col in ("成交编号", "成交序号"):
     if col in df_all.columns:
         df_all = df_all.drop_duplicates(subset=[col], keep="first")
         break
 
-# 排序：只改行序，不动列、不动值
+# 排序
 time_col = None
 for col in ("成交日期", "成交时间"):
     if col in df_all.columns:
         time_col = col
         break
 if time_col:
-    order = pd.to_datetime(df_all[time_col], errors="coerce").sort_values(kind="stable")
-    df_all = df_all.loc[order.index]
+    sort_series = pd.to_datetime(df_all[time_col], errors="coerce")
+    df_all = df_all.loc[sort_series.sort_values().index]
 
 df_all = df_all.reset_index(drop=True)
 
 # 前缀
 kind_main = "ht" if "ht" in kinds else "ths"
 
-# 日期：文件名优先，其次数据
+# 日期
 start_date = end_date = None
 if file_dates:
     dts = [pd.to_datetime(d, format="%Y%m%d") for d in file_dates]
@@ -122,7 +125,6 @@ if not start_date:
 filename = f"{kind_main}_{start_date}_{end_date}_交割单.xlsx"
 output_file = os.path.join(folder_path, filename)
 
-# 最终校验：列头必须与分表完全一致
 assert list(df_all.columns) == base_cols, f"列头被改动：{list(df_all.columns)} != {base_cols}"
 
 df_all.to_excel(output_file, index=False, engine="openpyxl")

@@ -1,0 +1,17 @@
+# 虚拟环境
+.venv/
+venv/
+
+# 交割单原始文件
+*.xls
+*.xlsx
+*.xlsm
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.idea/
+.vscode/
